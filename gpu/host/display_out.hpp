@@ -38,8 +38,9 @@ class DisplayOut {
   // `say` writes a line of the host's log.
   explicit DisplayOut(void (*say)(const char* fmt, ...)) : say_(say) {}
 
-  bool start(uint32_t width, uint32_t height, const std::string& relay) {
+  bool start(uint32_t width, uint32_t height, const std::string& relay, bool trace_frames = false) {
     width_ = width, height_ = height, relay_ = relay;
+    trace_frames_ = trace_frames;
     const uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
     media_status_t r = AImageReader_newWithUsage(static_cast<int32_t>(width), static_cast<int32_t>(height),
                                                  AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader_);
@@ -88,6 +89,7 @@ class DisplayOut {
   }
 
  private:
+  bool trace_frames_ = false;
   static constexpr int32_t kImages = 5;
 
   static double now() {
@@ -165,6 +167,10 @@ class DisplayOut {
     }
     ++frames_;
     const double t = now();
+    // Producer delivery time, before the acquire fence necessarily signals. This counts new
+    // Vulkan images, not display refreshes. SurfaceFlinger supplies actual presentation times.
+    if (trace_frames_) say_("frame sent: seq %u mono_ns %llu", seq,
+                            static_cast<unsigned long long>(t * 1e9));
     if (!since_) since_ = t;
     if (t - since_ >= 1.0) {
       say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u taken "

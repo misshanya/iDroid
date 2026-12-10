@@ -2685,6 +2685,7 @@ class Host {
 int main(int argc, char** argv) {
   int arg = 1;
   const char* relay = nullptr;
+  bool trace_frames = false;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
@@ -2697,6 +2698,8 @@ int main(int argc, char** argv) {
       arg++;
     } else if (!strcmp(argv[arg], "--surface-ram") && arg + 1 < argc) {
       surface_ram_mib = strtoull(argv[++arg], nullptr, 0);
+    } else if (!strcmp(argv[arg], "--trace-frames")) {
+      trace_frames = true;
     } else if (!strcmp(argv[arg], "--trace")) {
       g_trace = g_verbose = true;
     } else if (!strcmp(argv[arg], "--trace-draws")) {
@@ -2724,6 +2727,7 @@ int main(int argc, char** argv) {
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
+            "  --trace-frames   log monotonic delivery times of new Vulkan images to the app\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"
             "  --trace-draws    --trace, and in each render pass the fragment function of every pipeline\n"
@@ -2766,7 +2770,7 @@ int main(int argc, char** argv) {
   threads::install();
   static Host host;
   static DisplayOut display(say);
-  if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
+  if (relay && !display.start(mode_width, mode_height, relay, trace_frames)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
   std::thread([dump_set] {
     for (int sig;;)
