@@ -54,7 +54,7 @@ dput "$LIB" $T/lib/libreims_vgpu.so
 dput "$REPO/gpu/record/adreno840.igdv" $T/adreno840.igdv
 same=1
 for f in reims-graphics Info.plist _CodeSignature/CodeResources; do
-    [ "$(dsh "md5sum $B/$f 2>/dev/null" | cut -d' ' -f1)" = "$(md5 -q "$GPU_OUT/bundle/reims-graphics.bundle/$f")" ] || same=0
+    [ "$(dsh "md5sum $B/$f 2>/dev/null" | cut -d' ' -f1)" = "$(md5 -q "$GPU_OUT/bundle/reims-graphics.bundle/$f" 2>/dev/null || md5sum "$GPU_OUT/bundle/reims-graphics.bundle/$f" | cut -d' ' -f1)" ] || same=0
 done
 if [ $same = 0 ] && [ "${BUNDLE:-}" != keep ]; then
     if dsystem; then
@@ -99,7 +99,10 @@ BODY
 } > "$GPU_OUT/tmp/test.sh"
 adb push -q "$GPU_OUT/tmp/test.sh" /data/local/tmp/idroid-gpu-test.sh
 # shellcheck disable=SC2086
-adb shell $AS sh /data/local/tmp/idroid-gpu-test.sh "$@"
+result=0
+adb shell $AS sh /data/local/tmp/idroid-gpu-test.sh "$@" || result=$?
 adb shell rm -f /data/local/tmp/idroid-gpu-test.sh
 adb exec-out $AS cat $T/guest.log > "$GPU_OUT/guest.log" 2>/dev/null || true
 adb exec-out $AS cat $T/test-host.log > "$GPU_OUT/host.log" 2>/dev/null || true
+
+exit "$result"

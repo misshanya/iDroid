@@ -9,7 +9,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 GPU_SRC=${IDROID_GPU_SRC:-$REPO/work/src}
 RVG=$GPU_SRC/reims-vgpu
 M2V=$GPU_SRC/metal2vulkan
-GPU_OUT=$REPO/build/gpu
+GPU_OUT=${IDROID_GPU_OUT:-$REPO/build/gpu}
 # On the device: the host, its library and its files; guests' scratch for the tests.
 GPU_DEV=/data/local/tmp/idroid-gpu
 NDK=${ANDROID_NDK:-$HOME/dev/env/android-sdk/ndk/29.0.14206865}
