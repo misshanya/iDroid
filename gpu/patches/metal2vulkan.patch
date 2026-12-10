@@ -924,10 +924,33 @@ index 501fde870372321329312c40629048a296b9b5f9..4fb4d3c6ccb331f61b6eeb84f18b4cc4
      core.counters.count(Metric::PipelinesCreated);
      core.counters.rise(Gauge::Pipelines);
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 63b1cdd6a74d4c71449f439f00995abbffec951f..35aaa4b22cb1697cdfb1574d138db154d640d479 100644
+index 63b1cdd6a74d4c71449f439f00995abbffec951f..e0da67672cdf3ef0bf92eca42c8c5e01fbb24e2c 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -2850,6 +2850,15 @@ impl RenderCompiled {
+@@ -403,6 +403,10 @@ pub(crate) struct Draws {
+     /// (`GraphicsState::writes_viewport_index`): its primitives reach every viewport the encoder
+     /// set, where any other function's reach viewport 0.
+     pub(crate) selects_viewport: bool,
++    /// The fragment function reads the primitive's index within the draw.
++    pub(crate) reads_primitive_id: bool,
++    /// A vertex function reads a draw base, which may be its `[[base_vertex]]`.
++    pub(crate) reads_draw_bases: bool,
+     /// The push offset of the bit the fragment function keeps its fragments for
+     /// (`PushField::StencilBit`), where its stencil output is drawn by bits
+     /// (`RuntimeFact::StencilBitDraws`): each draw takes the draws of
+@@ -1713,6 +1717,11 @@ fn draws(
+                 t.control_point_index_type
+             }),
+         selects_viewport: pipeline.graphics.writes_viewport_index,
++        reads_primitive_id: pipeline.graphics.reads_primitive_id,
++        reads_draw_bases: pipeline
++            .dependencies
++            .iter()
++            .any(|d| d.fact == RuntimeFact::BaseVertexInstance),
+         stencil_bit,
+     };
+     Ok((draws, (numbered, constexprs)))
+@@ -2850,6 +2859,15 @@ impl RenderCompiled {
          if let Some(op) = fixed.logic_op {
              blend = blend.logic_op_enable(true).logic_op(op);
          }
@@ -943,7 +966,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..35aaa4b22cb1697cdfb1574d138db154
          // A state without rasterization takes its discard as dynamic state, which the encoder sets
          // at each bind: a static discard would leave the fragment shader and output state out of
          // the pipeline, its attachment formats and the dynamic depth, stencil and blend state above
-@@ -2890,7 +2899,7 @@ impl RenderCompiled {
+@@ -2890,7 +2908,7 @@ impl RenderCompiled {
              _ => (self.pass.as_ref(), self.draws.inputs),
          };
          info = match pass {
@@ -952,7 +975,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..35aaa4b22cb1697cdfb1574d138db154
              None => info.push_next(&mut rendering),
          };
          let mut info = info
-@@ -2909,12 +2918,37 @@ impl RenderCompiled {
+@@ -2909,12 +2927,37 @@ impl RenderCompiled {
          if topology == vk::PrimitiveTopology::PATCH_LIST {
              info = info.tessellation_state(&tessellation);
          }
@@ -992,7 +1015,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..35aaa4b22cb1697cdfb1574d138db154
      }
  }
  
-@@ -2973,6 +3007,13 @@ fn stage_module(
+@@ -2973,6 +3016,13 @@ fn stage_module(
      // translator's are, for the features device creation enabled.
      let module = unsafe { core.device.create_shader_module(&info, None) }
          .map_err(Error::vulkan("vkCreateShaderModule"))?;
@@ -1007,7 +1030,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..35aaa4b22cb1697cdfb1574d138db154
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456130da71e8dff08825e847f6be9ac3fb5e..b94024fb42a7a85db084cc132d0a351fbe3a8d36 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..fffb249684fc870c148ec206f64212b68e7719c3 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -2570,7 +2570,10 @@ impl RenderCommandEncoder {
@@ -1022,51 +1045,83 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..b94024fb42a7a85db084cc132d0a351f
              let barrier = [vk::MemoryBarrier2::default()
                  .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                  .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-@@ -4573,19 +4576,12 @@ impl RenderCommandEncoder {
-             else {
-                 return fetched();
-             };
--            // Without the loop, a colour the pass renders as its own input attachment, which the
--            // function reads through that input where its word says so, is read in place: where
--            // its image holds the format itself, so the input, an attachment view, reads what the
--            // element reads (or its alpha in red, which the read moves to alpha).
-+            // The subpass input can still serve a colour that has no usable sampled view.
-             let held = target.texture.emulation();
--            if self.own_inputs()
-+            let can_read_in_place = self.own_inputs()
-                 && draws.in_place_colors.binary_search(&color).is_ok()
-                 && crate::render_pass::own_input(target)
--                && matches!(held, FormatEmulation::Direct | FormatEmulation::AlphaInRed)
--            {
--                found.in_place.colors.push(color);
--                continue;
--            }
-+                && matches!(held, FormatEmulation::Direct | FormatEmulation::AlphaInRed);
-             let texture = &target.texture;
-             let a = &target.attachment;
-             let hazard = texture.hazard_id();
-@@ -4609,13 +4605,20 @@ impl RenderCommandEncoder {
-                     .filter(|t| t.texture.hazard_id() == hazard)
-                     .count()
-                     == 1 + planes;
-+            let fetches_plane = draws.planes_fetched.binary_search(&color).is_ok();
-+            // Prefer a synchronized copy for framebuffer fetch on the subpass path.
-+            // Some drivers return stale values around partially covered pixels in place.
-+            if can_read_in_place && (!readable || fetches_plane) {
-+                found.in_place.colors.push(color);
-+                continue;
-+            }
-             if !readable {
-                 return fetched();
+@@ -3570,6 +3573,76 @@ impl RenderCommandEncoder {
+                 Some((buffer, reached, place, vk::IndexType::from_raw(ty.as_raw())))
              }
-             // Its alpha plane, read through its set-2 element, which holds the plane at home in
-             // the feedback layout, the layout the pass renders it in: where the device's image
-             // format query made the plane so (`Plan::plane_loop`).
--            if draws.planes_fetched.binary_search(&color).is_ok() {
-+            if fetches_plane {
-                 let looped = vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
-                 let plane = (self.pass.planes.iter()).find(|p| p.texture.hazard_id() == hazard);
-                 if !texture.looped() || plane.is_none_or(|p| p.layout != looped) {
+         };
++        // Without rasterization ordering, preserve the order of framebuffer fetches by
++        // issuing one triangle at a time so the in-pass barrier can order their reads.
++        // Restart before the list to store and reload the attachments. On Adreno 750 this
++        // avoids black edges on in-place reads, without copying attachments per triangle.
++        // Skip draws whose shaders can observe the split or whose results prevent it.
++        let separate_fetch_triangles = self.own_inputs()
++            && !self.core.raster_order
++            && self.pass.samples == vk::SampleCountFlags::TYPE_1
++            && !self.results.has_segment()
++            && topology == vk::PrimitiveTopology::TRIANGLE_LIST
++            && !restart
++            && instances.is_some_and(|[count, _]| count == 1)
++            && !draws.in_place_colors.is_empty()
++            && draws.planes_fetched.is_empty()
++            && !draws.patches
++            && !draws.reads_primitive_id
++            && !draws.writes_memory
++            && draws.stencil_bit.is_none();
++        if separate_fetch_triangles {
++            match call {
++                Call::Direct { vertex_start, vertex_count }
++                    if !draws.reads_draw_bases
++                        && vertex_count > 3
++                        && vertex_count.is_multiple_of(3)
++                        && vertex_start.checked_add(vertex_count).is_some() =>
++                {
++                    self.ordered()?;
++                    for offset in (0..vertex_count).step_by(3) {
++                        self.draw(
++                            (topology, restart),
++                            Call::Direct {
++                                vertex_start: vertex_start + offset,
++                                vertex_count: 3,
++                            },
++                            instances,
++                        )?;
++                    }
++                    return Ok(());
++                }
++                Call::Indexed {
++                    index_count,
++                    indices,
++                    base_vertex,
++                } if index_count > 3 && index_count.is_multiple_of(3) =>
++                {
++                    let size = match indices.index_type {
++                        IndexType::UInt16 => 2,
++                        IndexType::UInt32 => 4,
++                    };
++                    self.ordered()?;
++                    for offset in (0..index_count).step_by(3) {
++                        let indices = IndexBuffer {
++                            offset: indices.offset + u64::from(offset) * size,
++                            ..indices
++                        };
++                        self.draw(
++                            (topology, restart),
++                            Call::Indexed {
++                                index_count: 3,
++                                indices,
++                                base_vertex,
++                            },
++                            instances,
++                        )?;
++                    }
++                    return Ok(());
++                }
++                _ => {}
++            }
++        }
+         let index_buffer = index.map(|(buffer, ..)| buffer);
+         if self.dirty_offsets != [0; TABLES] {
+             let updated = self.facts.held
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
 index 6613f2ea0c326f154f0f0bd81895e1574b968384..8f991b1ca3d0eaad5b5ac0d88454fc66f835d0ed 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
@@ -1325,20 +1380,131 @@ index 8cf997d804fe139ddd21390b171c8e8a1c0744ee..b0ce4b1ef26db283fc5c0dfd844cbf08
      /// each GPU start and end fall between `host_time` read before its commit and the host time
      /// its completed handler reads, through pairs of timestamp queries its command buffers reuse,
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 278decd83c21a8077e0642ed5371fb2892f118b4..f65fd1c01d24e059947dbc6b4c4dfb9166efa73d 100644
+index 278decd83c21a8077e0642ed5371fb2892f118b4..6b2d5f5b33dba9213bedbca648516b1f166aead6 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-@@ -101,7 +101,9 @@ mod on_device {
-     /// Whether a fetch of `color` on `device` reads in place where the function's read may: the
-     /// device has no feedback loop and its image takes the input attachment usage.
-     fn inputs(device: &Device, color: &Texture) -> bool {
--        !device.core().feedback_loop && color.takes_input()
-+        !device.core().feedback_loop
-+            && color.takes_input()
-+            && (!color.attachment_reads() || color.second_resource_id().index == 0)
+@@ -16,11 +16,11 @@ mod on_device {
+     };
+     use crate::texture::TextureObject;
+     use crate::{
+-        BufferLayout, ClearColor, CommandQueue, Device, DrawKind, Error, ExportHandle,
++        Buffer, BufferLayout, ClearColor, CommandQueue, Device, DrawKind, Error, ExportHandle,
+         FunctionDescriptor, Gap, IndexClass, Library, LoadAction, MemoryClass, PixelFormat,
+         PlaneSpec, PrimitiveType, Region, RenderPassDescriptor, RenderPipelineDescriptor,
+         StageSource, SurfaceForm, SurfaceSpec, Texture, TextureDescriptor, TexturePlace,
+-        TextureType, TextureUsage,
++        TextureType, TextureUsage, VisibilityResultMode,
+     };
+     use metal2vulkan_devtools::engine_dir;
+ 
+@@ -125,11 +125,29 @@ mod on_device {
+         (color, [slice, layers]): (&Texture, [u32; 2]),
+         clear: ClearColor,
+         draws: u32,
++    ) -> (Result<(), Error>, Counted) {
++        pass_with_triangles(
++            (name, device, queue),
++            state,
++            (color, [slice, layers]),
++            clear,
++            draws,
++            (1, None),
++        )
++    }
++
++    fn pass_with_triangles(
++        (name, device, queue): (&str, &Device, &CommandQueue),
++        state: &crate::RenderPipelineState,
++        (color, [slice, layers]): (&Texture, [u32; 2]),
++        clear: ClearColor,
++        draws: u32,
++        (triangles, visibility): (u32, Option<&Buffer>),
+     ) -> (Result<(), Error>, Counted) {
+         let mut buffers = Buffers::new(device);
+         let whole = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
+-        let positions = buffers.of(device, &floats(&whole));
+-        let colors = buffers.of(device, &floats(&[0.0; 12]));
++        let positions = buffers.of(device, &floats(&whole.repeat(triangles as usize)));
++        let colors = buffers.of(device, &floats(&vec![0.0; 12 * triangles as usize]));
+         let upload = queue.command_buffer().expect("a command buffer");
+         (upload.record_for_test(&[], |_, _| {})).expect("a command buffer's commands");
+         run(name, &upload);
+@@ -143,6 +161,7 @@ mod on_device {
+         c.load_action = LoadAction::Clear;
+         c.clear_color = clear;
+         d.render_target_array_length = layers;
++        d.visibility_result_buffer = visibility.cloned();
+         let command_buffer = queue.command_buffer().expect("a command buffer");
+         let mut encoder = (command_buffer.render_command_encoder(&d))
+             .unwrap_or_else(|error| panic!("{name}: {error}"));
+@@ -150,9 +169,12 @@ mod on_device {
+         set(encoder.set_vertex_buffer(Some(&positions), 0, 0));
+         set(encoder.set_vertex_buffer(Some(&colors), 0, 1));
+         set(encoder.set_render_pipeline_state(state));
++        if visibility.is_some() {
++            set(encoder.set_visibility_result_mode(VisibilityResultMode::Counting, 0));
++        }
+         let mut drew = Ok(());
+         for _ in 0..draws {
+-            drew = encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0);
++            drew = encoder.draw_primitives(PrimitiveType::Triangle, 0, 3 * triangles, 1, 0);
+             if drew.is_err() {
+                 break;
+             }
+@@ -264,6 +286,53 @@ mod on_device {
+         }
      }
  
-     /// A pass over `color`, cleared to `clear`, of `draws` draws of the triangle over the whole
++    #[test]
++    fn overlapping_fetches_in_one_draw_see_both_writes_in_place() {
++        let Some(d) = fetching("exf_fetch_count", "exf_fetch_count", PixelFormat::RGBA32Uint)
++        else {
++            return;
++        };
++        each_device("overlapping fetch", |name, _, device| {
++            if device.core().feedback_loop || device.core().raster_order {
++                return;
++            }
++            device
++                .grant_indices(IndexClass::Texture, 4096, 1)
++                .expect("a texture index");
++            let color = readable(&device, PixelFormat::RGBA32Uint, 1, 4096);
++            if !color.takes_input() {
++                return;
++            }
++            let state = state(name, &device, &d);
++            let queue = device.new_command_queue(4).expect("a queue");
++            let clear = ClearColor {
++                red: 0.0,
++                green: 0.0,
++                blue: 0.0,
++                alpha: 1.0,
++            };
++            let (drew, counted) =
++                pass_with_triangles((name, &device, &queue), &state, (&color, [0, 0]), clear, 1, (2, None));
++            drew.expect("one draw with two fully overlapping triangles");
++            assert_eq!(counted.in_place_reads, 2, "{name}: one input read per triangle");
++            assert_eq!(counted.copies, 0, "{name}: no shadow copies");
++            let texel: Vec<u8> = [4u32, 8, 12, 25].into_iter().flat_map(u32::to_le_bytes).collect();
++            assert_eq!(read(&color, 16), texel.repeat((SIDE * SIDE) as usize), "{name}");
++
++            let mut buffers = Buffers::new(&device);
++            let visibility = buffers.of(&device, &[0; 8]);
++            let (drew, counted) = pass_with_triangles(
++                (name, &device, &queue), &state, (&color, [0, 0]), clear, 1, (2, Some(&visibility)),
++            );
++            drew.expect("the first draw of a visibility segment");
++            assert_eq!(counted.in_place_reads, 1, "{name}: leave the query's first draw intact");
++            let contents = visibility.contents().expect("shared visibility result");
++            // SAFETY: the buffer holds eight bytes and the render commands finished in `run`.
++            let samples = unsafe { contents.as_ptr().cast::<u64>().read_unaligned() };
++            assert_eq!(u64::from_le(samples), u64::from(2 * SIDE * SIDE), "{name}");
++        });
++    }
++
+     /// `exf_fetch_count` reads its `RGBA32Uint` attachment and writes `count * 3 + (1, 2, 3, 4)`:
+     /// after N draws over a target cleared to `(0, 0, 0, 1)` every texel holds
+     /// `c * 3^N + (k + 1)(3^N - 1) / 2` in channel `k`, exact only where each draw read what the
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
 index 945e7bf920e5e959858539e5310fac73acf213fc..b9651050775eba2c814c014c8b3360caf5aad0b2 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
@@ -1479,6 +1645,19 @@ index 945e7bf920e5e959858539e5310fac73acf213fc..b9651050775eba2c814c014c8b3360ca
 +    assert_eq!(selected(&device), Some(ext));
 +    device.time_domains[0].clear();
 +    assert_eq!(selected(&device), None);
+ }
+diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
+index fddcf55fb7dc1c8a5a306fd01426a371e754e1d5..62c9577d88d65deeeb29b15f791e9246d08621a3 100644
+--- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
++++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
+@@ -124,6 +124,8 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
+         patches: false,
+         control_point_index_type: metal2vulkan::metal::TessellationControlPointIndexType::None,
+         selects_viewport: false,
++        reads_primitive_id: false,
++        reads_draw_bases: false,
+         stencil_bit: None,
+     }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/memory.rs b/crates/metal2vulkan-runtime/src/tests/memory.rs
 index d6945d81aca42b5bf05a4bca3d55ba9625e6efe9..463562a6ee7c7cd1eac198593ee87201d3203667 100644
@@ -1656,6 +1835,22 @@ index b2841d6d4ac3aaa08d4a1d5b0697ab89fc1b9d88..223a151704ef7d94f6cfabe8164bc782
          core.counters.calibrated(host_time().saturating_sub(began));
          let (values, _) = read.ok()?;
          let host = host_nanos(values[1])?;
+diff --git a/crates/metal2vulkan-runtime/src/visibility.rs b/crates/metal2vulkan-runtime/src/visibility.rs
+index 06d3be6bc0606dad65328965e866faa53f9a7483..32900c39c5fa1584a88055f0e53b0989730a2c1a 100644
+--- a/crates/metal2vulkan-runtime/src/visibility.rs
++++ b/crates/metal2vulkan-runtime/src/visibility.rs
+@@ -170,6 +170,11 @@ impl Results {
+         self.taken.is_empty()
+     }
+ 
++    /// Whether a visibility mode has a segment, including before its first draw.
++    pub(crate) fn has_segment(&self) -> bool {
++        self.segment.is_some()
++    }
++
+     /// Whether a query counts the draws: begun in the rendering, it ends there, so nothing may
+     /// end the rendering before the segment does.
+     pub(crate) fn counting(&self) -> bool {
 diff --git a/crates/metal2vulkan-validation/profiles/runtime-floor.json b/crates/metal2vulkan-validation/profiles/runtime-floor.json
 index 0fbcc07c063a70c43c4e64fd9a0e6a5a28fcd0bc..28b61b71ac5a3b9a26da0d9f27017f7f8bdfae70 100644
 --- a/crates/metal2vulkan-validation/profiles/runtime-floor.json
