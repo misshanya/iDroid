@@ -93,6 +93,12 @@ jobs:
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          unzip -Z -1 build/apk/idroid.apk > build/apk/entries.txt
+          for lib in libgpuhost.so libreims_vgpu.so libreims_vgpu_compile.so; do
+            entry="lib/arm64-v8a/$lib"
+            unzip -p build/apk/idroid.apk "$entry" | cmp - "build/apk/$entry"
+          done
+          grep -q '^assets/gpu/reims-graphics\.bundle/' build/apk/entries.txt
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"

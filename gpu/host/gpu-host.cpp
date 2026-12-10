@@ -1160,7 +1160,9 @@ class Host {
         if (n_in != 0 || n_out != 3) return kIOReturnBadArgument;
         out[0] = word;
         out[1] = kRgfxKextFeatureZeroedBlocks | kRgfxKextFeatureContextSpan | batch_features_ |
-                 (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0);
+                 (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0) |
+                 (features_ext_ & RGFX_FEATURE_EXT_UNCALIBRATED_GPU_TIMES
+                      ? uint64_t{kRgfxKextFeatureUncalibratedGpuTimes} : 0);
         out[2] = kRgfxSelectorMap;
         return kIOReturnSuccess;
       case kRgfxAccelMethodDeviceInfo: {
@@ -1828,11 +1830,18 @@ class Host {
           note_gpu_time(c, done.gpu_start_ns, done.gpu_end_ns);
           if (g_trace) {
             std::lock_guard<std::mutex> tracing(trace_lock_);
-            if (!trace_base_ns_) trace_base_ns_ = done.gpu_start_ns;
             auto it = posted_text_.find({q.create.obj_id, h.seqno});
-            say("cb %s: seq %llu from %.1f ms ran %.1f ms:%s", c.name.c_str(), (unsigned long long)h.seqno,
-                (static_cast<double>(done.gpu_start_ns) - static_cast<double>(trace_base_ns_)) / 1e6,
-                (done.gpu_end_ns - done.gpu_start_ns) / 1e6, it != posted_text_.end() ? it->second.c_str() : " ?");
+            const char* work = it != posted_text_.end() ? it->second.c_str() : " ?";
+            if (done.gpu_start_ns && done.gpu_end_ns >= done.gpu_start_ns) {
+              if (!trace_base_ns_) trace_base_ns_ = done.gpu_start_ns;
+              say("cb %s: seq %llu status %u from %.1f ms ran %.1f ms:%s", c.name.c_str(),
+                  (unsigned long long)h.seqno, done.status,
+                  (static_cast<double>(done.gpu_start_ns) - static_cast<double>(trace_base_ns_)) / 1e6,
+                  (done.gpu_end_ns - done.gpu_start_ns) / 1e6, work);
+            } else {
+              say("cb %s: seq %llu status %u GPU times unavailable:%s", c.name.c_str(),
+                  (unsigned long long)h.seqno, done.status, work);
+            }
             if (it != posted_text_.end()) posted_text_.erase(it);
             if (posted_text_.size() > 4096) posted_text_.clear();
           }

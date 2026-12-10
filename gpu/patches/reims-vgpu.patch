@@ -183,6 +183,21 @@ index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc
 +
  #[cfg(test)]
  mod tests;
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+index c2b8c45fa4646e6f8edebf9b4a58beb7200c624e..2e27fd30a8d4c1f896217d1aa11df7b67b15e51d 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+@@ -1998,6 +1998,10 @@
+ // and the arm64e kext does not.
+ #define RGFX_FEATURE_EXT_STOP_REQUEST (1 << 5)
+ 
++// `FEATURES_EXT` bit 6. The host cannot correlate GPU times to its CPU clock.
++// This bit is informational and is never taken in `DRIVER_FEATURES_EXT`.
++#define RGFX_FEATURE_EXT_UNCALIBRATED_GPU_TIMES (1 << 6)
++
+ // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+ // and the accelerator registered for it.
+ #define RGFX_GUEST_BUNDLE_OURS 1
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
 index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..7f1397d42cd376dcf5a3d50d751f3431db6b1f80 100644
 --- a/crates/reims-vgpu-graphics/src/device.rs
@@ -347,6 +362,20 @@ index aadf00c2fdbc816399b1b4286fcff9bedcbe7d3e..55e90e70f39e7968dbe1984f4d4f00e0
      {
          None
      }
+diff --git a/crates/reims-vgpu-graphics/src/wire.rs b/crates/reims-vgpu-graphics/src/wire.rs
+index cc16c4ea2801f7062ad604f5d1c9af48d0bd31a2..f4348534f4f9ccf69044b33206e5a5fd994ed5c3 100644
+--- a/crates/reims-vgpu-graphics/src/wire.rs
++++ b/crates/reims-vgpu-graphics/src/wire.rs
+@@ -852,6 +852,9 @@ pub const RGFX_FEATURE_EXT_DISPLAY_CONNECT: u32 = 1 << 4;
+ /// guest that does not take it is never asked. Every host offers it; the x86-64 kext takes it,
+ /// and the arm64e kext does not.
+ pub const RGFX_FEATURE_EXT_STOP_REQUEST: u32 = 1 << 5;
++/// `FEATURES_EXT` bit 6. The host cannot correlate GPU times to its CPU clock.
++/// This bit is informational and is never taken in `DRIVER_FEATURES_EXT`.
++pub const RGFX_FEATURE_EXT_UNCALIBRATED_GPU_TIMES: u32 = 1 << 6;
+ /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+ /// and the accelerator registered for it.
+ pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
 diff --git a/crates/reims-vgpu-video/Cargo.toml b/crates/reims-vgpu-video/Cargo.toml
 index ce99a94693fa73ccb6efb562838a09b981340960..f939cfbc82d3108822020a2f25ce891504d810d7 100644
 --- a/crates/reims-vgpu-video/Cargo.toml
@@ -927,6 +956,21 @@ index b0bc39fd0988df5ea253009b68446ca3565034a8..394cc17b1f97016c4bf42ddf1bacef55
  pub const ZERO_REGION_END: usize = 0x1_0000;
  
  /// Where the zero region ends on Windows: 64 KiB, which Win64 leaves unmapped in every process.
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/device.rs b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+index 7f9d6d0ff377b6b8c47b47539de557ebbe0baad2..ea34e38d0827d84aa772bc922d48e057059df6d7 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+@@ -503,6 +503,10 @@ pub trait GpuDevice<P: Platform>: Handle {
+     // Capabilities and creators from values.
+     /// The device's capabilities: read in full on the first call for this device, then shared.
+     fn caps(&self) -> Arc<DeviceCaps>;
++    /// Whether the platform can place GPU times on its host clock.
++    fn has_calibrated_gpu_times(&self) -> bool {
++        true
++    }
+     /// The device's identity and the capability answers beyond [`caps`](GpuDevice::caps): every
+     /// family and feature set of the SDK, and the identity and capability getters. Read on each
+     /// call; only the graphics lane asks it, once per device.
 diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/death/sys.rs b/crates/reims-vgpu-vulkan/src/core/testkit/death/sys.rs
 index 7692dee3a8a889b0844883e8306f23166f9e325d..9813a48e6c39ae96e9bec8b5d9b74f13d9b93e25 100644
 --- a/crates/reims-vgpu-vulkan/src/core/testkit/death/sys.rs
@@ -1807,11 +1851,24 @@ index 449e4d6ed3f3620cac8ce76ace58951bd58c24b4..9b2b433e6aac1b53166dab07a20a3250
      fn imports_whose_dma_buf_and_pointer_rt_refuses_count_so_on_vulkan() {
          use crate::core::num::ToUsize as _;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 07e0599adbf9df4691d9915e3c820556a5904f78..43791541588e4808cc7fb0942771ca7ff4fde4e6 100644
+index 07e0599adbf9df4691d9915e3c820556a5904f78..794caaad23c2bbf4016a00c8f6ac682146ececf2 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1591,7 +1591,7 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
+@@ -1589,9 +1589,20 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
+     options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
+     options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
      let device = rt::Device::new(physical, options)?;
++    if !device.has_calibrated_timestamps() {
++        const CODE: &str = "rt-uncalibrated-gpu-times";
++        static SAID: std::sync::Once = std::sync::Once::new();
++        crate::answer::count_kind(CODE);
++        SAID.call_once(|| {
++            super::unbuilt::say(&format!(
++                "reims-vgpu: GPU clock correlation unavailable ({CODE}); \
++                 ordinary GPU timestamp queries remain enabled\n"
++            ));
++        });
++    }
      // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
      // from its files from the first (`buffer`'s docs, "Pages no pin takes").
 -    #[cfg(target_os = "linux")]
@@ -1819,6 +1876,17 @@ index 07e0599adbf9df4691d9915e3c820556a5904f78..43791541588e4808cc7fb0942771ca7f
      crate::os::learn_dma_buf_granule(device.dma_buf_granule());
      let present_fences =
          fences.is_some_and(|name| (device.extensions().iter()).any(|n| n.as_c_str() == name));
+@@ -2687,6 +2698,10 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
+         Arc::clone(&self.caps)
+     }
+ 
++    fn has_calibrated_gpu_times(&self) -> bool {
++        self.rt.has_calibrated_timestamps()
++    }
++
+     /// [`answers::identity`], with rt's linear alignment of each format.
+     fn identity_caps(&self) -> IdentityCaps {
+         identity_of(self)
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs b/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
 index c6f580b38d4c59dc0276d7805a0e8ccd854a147f..50ee1e64a812894fdd8c619f484e8c773c6dc34e 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
@@ -2654,10 +2722,20 @@ index af1fd2c36d254be7fd19ad4191bd177f13df541b..22c6b22ef6065cb06ad24eb69f7365c4
  )]
  pub(crate) fn none(why: &str) {
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e746bd12a 100644
+index 323eae85200036f6aad97056e62fc5b401729ee7..14670a094e45ee5a3c565d3964b8a1530160e12b 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -188,16 +188,16 @@ mod compile;
+@@ -86,7 +86,8 @@ use reims_vgpu_graphics::wire::{
+     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
+     RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
+     RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
+-    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES,
++    RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_UNCALIBRATED_GPU_TIMES,
++    RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES,
+     RGFX_FEATURE_HEAP_OVER_PAGES, RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS,
+     RGFX_FEATURE_ICB_SLOTS_IN_PAGES, RGFX_FEATURE_IMPORT_ADDRESSES,
+     RGFX_FEATURE_IMPORT_ADDRESSES_LATER, RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS,
+@@ -188,16 +189,16 @@ mod compile;
  mod completion;
  mod create_waits;
  mod decode;
@@ -2677,7 +2755,7 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e
  mod nvidia;
  mod present;
  mod read;
-@@ -207,7 +207,7 @@ mod slow_answers;
+@@ -207,7 +208,7 @@ mod slow_answers;
  mod snapshot;
  mod summary;
  mod trip;
@@ -2686,7 +2764,7 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e
  mod vaapi;
  mod video_choice;
  #[cfg(test)]
-@@ -262,7 +262,7 @@ pub type GraphicsRouteDoorbellPageFn =
+@@ -262,7 +263,7 @@ pub type GraphicsRouteDoorbellPageFn =
  /// function, is not offered it: its guest rings every doorbell as before the bit, every write
  /// runs through [`GraphicsDevice::mmio_write_taking`], and nothing changes for the guest.
  fn offers_doorbell_asks(callbacks: &GraphicsCallbacks) -> bool {
@@ -2695,6 +2773,18 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e
  }
  
  /// A graphics device's callbacks. `raise_interrupt` is called on the thread that posts the event
+@@ -1321,6 +1322,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             // (`DISPLAY_RATE`), and asks the guest to shut down where its user stops the VM
+             // (`STOP_REQUEST`).
+             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
++                | if control.device.has_calibrated_gpu_times() {
++                    0
++                } else {
++                    RGFX_FEATURE_EXT_UNCALIBRATED_GPU_TIMES
++                }
+                 | RGFX_FEATURE_EXT_DISPLAY_RATE
+                 | RGFX_FEATURE_EXT_STOP_REQUEST
+                 | if unified_memory && decoder.surface_pages_available() {
 diff --git a/crates/reims-vgpu/src/graphics/av1.rs b/crates/reims-vgpu/src/graphics/av1.rs
 index 460a0aca8ea4e63df687d256f2da91ae5a4093ab..ebd8d332931d4366ad3a124516f5d06dcb2f2bb9 100644
 --- a/crates/reims-vgpu/src/graphics/av1.rs
@@ -3480,10 +3570,15 @@ index 358bfd2a9095e0c7c03b0e1d16a7323f0fb8128e..bba601f9987afefec1b4174de1b1ae32
  | `rvg_graphics_device_mmio_read` | never | nothing |
  | `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the queue walks begun before it (30 s at most), the GPU work committed before it, while it completes (each command buffer within 30 s of the one before, 10 min at most), and the decoder's locks those waits take (30 s at most), past which the process ends; inside `raise_interrupt` none of that, so that work may write the guest's memory after it returns (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a7124406451a80f 100644
+index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..0281381fe1de5eb8cf3470dfd49cdddd7cfb796a 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -62,6 +62,7 @@
+@@ -58,10 +58,12 @@
+ #import "RgfxIOSurface.h"
+ #import "RgfxIndirectCommandBuffer.h"
+ #import "RgfxInterop.h"
++#import "RgfxMetalDevice.h"
+ #import "RgfxMetalError.h"
  #import "RgfxMetalPrivate.h"
  #import "RgfxRenderPipelineState.h"
  #import "RgfxResidencySet.h"
@@ -3491,7 +3586,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  #import "RgfxUnsupported.h"
  #import "RgfxUploads.h"
  
-@@ -1939,6 +1940,9 @@ @implementation RgfxCmdBuffer {
+@@ -1939,6 +1941,9 @@ enum RgfxStage : unsigned {
  	// names leaves the host before it runs, as Metal's buffer with retained references keeps what
  	// it encodes.
  	RgfxKept _kept;
@@ -3501,7 +3596,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	// The IOSurface copies this buffer writes, written back to their surfaces' pages
  	// when it completes (RgfxIOSurface.h).
  	std::vector<std::shared_ptr<void>> _surfaceWrites;
-@@ -2145,6 +2149,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2145,6 +2150,7 @@ enum RgfxStage : unsigned {
  	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
  		return nil;
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
@@ -3509,7 +3604,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
-@@ -2281,6 +2286,7 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+@@ -2281,6 +2287,7 @@ enum RgfxStage : unsigned {
  	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
  		return nil;
  	noteRenderPassWrites(_encoder, renderPassDescriptor);
@@ -3517,7 +3612,7 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	RgfxRenderPassVisibility visibility;
  	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
  	RgfxRenderPassRateMap rateMap;
-@@ -2344,6 +2350,14 @@ - (void)commit
+@@ -2344,6 +2351,14 @@ enum RgfxStage : unsigned {
  	// so whichever thread posts this buffer (rgfxPost, after _readyToPost's release) posts the
  	// held first (RgfxSerializer::postHeldCreates, publishVia).
  	std::atomic_thread_fence(std::memory_order_acquire);
@@ -3532,6 +3627,28 @@ index 8d27d877b61a70b4aad2a575c65702fc526dc4ef..e485c0c77937b7360d7e4e4c0a712440
  	// Its commit's time, where its stream carries the guest's times: on entry.
  	if (_encoder->stampsGuestTimes())
  		_encoder->noteCommitted(rgfxGuestClockNs());
+@@ -3171,7 +3186,8 @@ static NSError *rgfxInvalidInputError()
+ // guest's, so the guest's own time anchors them: the run ends when the completion is
+ // delivered (later than the GPU finished by the delivery's latency), and starts the run's
+ // length as the device measured it (gpu_end_ns - gpu_start_ns) before that, never before the
+-// CPU posted the buffer. With no length known (a failed buffer), the run starts as it ends.
++// CPU posted the buffer. On a calibrated device with no length known (a failed buffer), the
++// run starts as it ends. Without calibration the GPU endpoints remain unavailable.
+ - (void)rgfxNoteGPUTimes:(const RgfxCbComplete *)msg
+ {
+ 	CFTimeInterval end = rgfxHostTime();
+@@ -3185,6 +3201,11 @@ static NSError *rgfxInvalidInputError()
+ 		start = end - static_cast<CFTimeInterval>(msg->gpu_end_ns - msg->gpu_start_ns) / 1e9;
+ 		start = std::max(start, _kernelEnd.load());
+ 	}
++	// A mock device or an older host has no timing capability flag.
++	id<MTLDevice> device = self.device;
++	if ([device respondsToSelector:@selector(rgfxUncalibratedGpuTimes)] &&
++	    [(RgfxMetalDevice *)device rgfxUncalibratedGpuTimes])
++		return;
+ 	_gpuStart.store(start);
+ 	_gpuEnd.store(end);
+ }
 diff --git a/guest/bundle/src/RgfxFeatureProfile.hpp b/guest/bundle/src/RgfxFeatureProfile.hpp
 index 4b20e9f0f96aa9b6a932790f675fae31be94e330..360720083235cd9958f8456d9db70331e7f08ba5 100644
 --- a/guest/bundle/src/RgfxFeatureProfile.hpp
@@ -3599,6 +3716,33 @@ index 4b20e9f0f96aa9b6a932790f675fae31be94e330..360720083235cd9958f8456d9db70331
  }
  
  } // namespace rgfx_profile
+diff --git a/guest/bundle/src/RgfxMetalDevice+Queries.h b/guest/bundle/src/RgfxMetalDevice+Queries.h
+index e88a3323549495a3a6be95c002e6c584f48e3c81..ef4de930ace81d7805b9b62f8640338e9d726f9c 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Queries.h
++++ b/guest/bundle/src/RgfxMetalDevice+Queries.h
+@@ -7,7 +7,8 @@
+  *   Metal does; heapTextureSizeAndAlignWithDescriptor: answers the host device's size and
+  *   alignment (HEAP_TEXTURE_SIZE_AND_ALIGN), and a bound of Metal's where the host gave none
+  *   (rgfxHeapTextureSizeAndAlign, RgfxHeap.h).
+- * - sampleTimestamps:gpuTimestamp: answers the CPU's mach_absolute_time() for both: the device
++ * - sampleTimestamps:gpuTimestamp: answers the CPU's mach_absolute_time() for both, or 0
++ *   for the GPU timestamp when host calibration is unavailable. The virtual device
+  *   makes no counter sample buffer or counter heap, so nothing else stamps the GPU's domain,
+  *   and queryTimestampFrequency answers that domain's ticks a second.
+  * - The sizes of acceleration structures, tensors and counter heap entries, which the device
+diff --git a/guest/bundle/src/RgfxMetalDevice+Queries.mm b/guest/bundle/src/RgfxMetalDevice+Queries.mm
+index 7fbc00aa7cbac2b0fe80cf1af27dc31a5c471547..b9dbb906699cced731401270d5e03a3e40e79b54 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Queries.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Queries.mm
+@@ -78,7 +78,7 @@
+ 	if (cpuTimestamp != nullptr)
+ 		*cpuTimestamp = now;
+ 	if (gpuTimestamp != nullptr)
+-		*gpuTimestamp = now;
++		*gpuTimestamp = [self rgfxUncalibratedGpuTimes] ? 0 : now;
+ }
+ 
+ // The GPU timestamps' ticks a second: mach_absolute_time()'s.
 diff --git a/guest/bundle/src/RgfxMetalDevice+Resources.mm b/guest/bundle/src/RgfxMetalDevice+Resources.mm
 index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0a19b380a 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Resources.mm
@@ -3619,7 +3763,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  
  #include <cstdio>
  #include <mutex>
-@@ -120,6 +122,38 @@ void noteNil(const char *creator, const char *cause, const std::string &asked)
+@@ -120,6 +122,38 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  
  } // namespace
  
@@ -3658,7 +3802,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  @implementation RgfxMetalDevice (Resources)
  
  // --- buffers -----------------------------------------------------------------
-@@ -297,6 +331,11 @@ @implementation RgfxMetalDevice (Resources)
+@@ -297,6 +331,11 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  {
  	// A diagnostic of an ask for protection options; the make answers as without them.
  	rgfxNoteProtectionAsk(RgfxProtectionMake::surfaceTexture, descriptor);
@@ -3670,7 +3814,7 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  	// Where Metal ends the process, so does the bundle, sending nothing; else over this
  	// process's copy of the plane in the device region, synced with the surface's pages
  	// (RgfxIOSurface.h).
-@@ -394,6 +433,61 @@ @implementation RgfxMetalDevice (Resources)
+@@ -394,6 +433,61 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
  	                                bytesPerRow:bytesPerRow];
  }
  
@@ -3732,11 +3876,24 @@ index 943fc9c8253171c039a06946db1c59fc59b59658..8d671cd98656334425c20d0263b87cc0
  // --- samplers ----------------------------------------------------------------
  
  // An equal descriptor's sampler where the device holds it, as Metal's (RgfxStateCache.h); none
+diff --git a/guest/bundle/src/RgfxMetalDevice.h b/guest/bundle/src/RgfxMetalDevice.h
+index 489f57661e22591588b7ab347c3f89badc0e69a7..90214ee64f2ca806933ea58798aa3160c00a7d28 100644
+--- a/guest/bundle/src/RgfxMetalDevice.h
++++ b/guest/bundle/src/RgfxMetalDevice.h
+@@ -105,6 +105,8 @@ NS_ASSUME_NONNULL_BEGIN
+ /// The host device's caps (identity, limits, features). Invalid until the device
+ /// region's caps blob is read.
+ - (const RgfxCaps *)caps;
++/// Whether the host lacks a CPU/GPU clock correlation.
++- (BOOL)rgfxUncalibratedGpuTimes;
+ 
+ /// Whether the host makes mesh render pipelines and draws them: the caps' features hold
+ /// RGFX_FEATURE_MESH_PIPELINES (RgfxMeshPipelineDevice, which the render encoders ask).
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808da060e23e 100644
+index 968d6e463b04669349f1774467dbc0ede0df1608..08ce0d0c91ecbc8d5292c2b32c5b75697d51b521 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2160,7 +2160,11 @@ - (BOOL)supportsPlacementSparse
+@@ -2160,7 +2160,11 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
  {
  	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
@@ -3749,7 +3906,7 @@ index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808d
  	return _caps.supportsFamily(static_cast<int64_t>(gpuFamily));
  }
  
-@@ -2175,6 +2179,9 @@ - (BOOL)rgfxAppleRules
+@@ -2175,6 +2179,9 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  
  - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet
  {
@@ -3759,7 +3916,19 @@ index 968d6e463b04669349f1774467dbc0ede0df1608..fa4b61b0c7ebebfb74d5d92cbc58808d
  	return _caps.supportsFeatureSet(static_cast<uint64_t>(featureSet));
  }
  
-@@ -2736,13 +2743,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
+@@ -2296,6 +2303,11 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
+ 
+ // Whether the host makes mesh render pipelines and draws them (RgfxMeshPipelineDevice): its
+ // MESH_PIPELINES feature taken.
++- (BOOL)rgfxUncalibratedGpuTimes
++{
++	return (_caps.kextFeatures() & kRgfxKextFeatureUncalibratedGpuTimes) != 0;
++}
++
+ - (BOOL)rgfxMakesMeshPipelines
+ {
+ 	return (_caps.features() & RGFX_FEATURE_MESH_PIPELINES) != 0;
+@@ -2736,13 +2748,14 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
  	return nil;
  }
  
@@ -4311,3 +4480,16 @@ index d7198422e99cd769b25ab65323f0fc04622aec60..26015f6de14b14cc2f4b20a3acc24b1e
  newTextureWithDescriptor: implemented
  newTextureWithDescriptor:iosurface:plane: implemented
  newTextureWithDescriptor:iosurface:plane:slice: implemented
+diff --git a/guest/kext/src/RgfxUserClientABI.hpp b/guest/kext/src/RgfxUserClientABI.hpp
+index 4b803d2d8181c84d5aeab35e5a0e12df3e19979d..c611c5c66d142f8ac2830246f8b4f3f77bb80a22 100644
+--- a/guest/kext/src/RgfxUserClientABI.hpp
++++ b/guest/kext/src/RgfxUserClientABI.hpp
+@@ -533,6 +533,8 @@ enum {
+ 	// command buffers completed since its last call, which the kext charges to the process
+ 	// (RgfxGpuTime.hpp); set only on macOS 26 (Darwin 25) and later; the x86-64 and arm64e kexts.
+ 	kRgfxKextFeatureGpuTime = 1 << 23,
++	// The host cannot provide GPU times correlated with its CPU clock.
++	kRgfxKextFeatureUncalibratedGpuTimes = 1 << 24,
+ };
+ 
+ // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

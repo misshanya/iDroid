@@ -159,6 +159,10 @@ class DisplayOut {
       return;
     }
     held_[seq] = image;
+    if (!sent_frame_) {
+      sent_frame_ = true;
+      say_("the display: first Vulkan frame sent to the app");
+    }
     ++frames_;
     const double t = now();
     if (!since_) since_ = t;
@@ -254,6 +258,7 @@ class DisplayOut {
   std::mutex lock_;  // all below
   std::condition_variable drawn_changed_;
   uint64_t drawn_ = 0;  // images the library queued
+  bool sent_frame_ = false;
   int link_ = -1;
   bool showing_ = false;
   std::set<uint64_t> sent_;          // the buffers this link's app knows

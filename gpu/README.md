@@ -73,6 +73,9 @@ Where the host does not start (no GPU the library takes, a package built without
 `build/gpu`), the app boots iOS on the CPU as before. An empty file `no-gpu` in the
 app's `files` directory does the same on purpose. The host's log is `files/gpu-host.log`.
 
+The [calibrated timestamp fallback](../docs/gpu/uncalibrated-timestamps.md) describes the
+experimental Adreno build, in-place update, and checks for GPU-backed frames.
+
 ```sh
 scripts/gpu-sources.sh && scripts/build-gpu.sh && scripts/build.sh && scripts/build-apk.sh
 scripts/demo.sh                 # installs the app and the firmware, and opens it
