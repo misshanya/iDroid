@@ -311,6 +311,7 @@ struct Client {
   uint64_t wakes = 0;
   // A second's command buffers, for the log: how many completed, and the GPU's time for them.
   uint64_t gpu_buffers = 0, gpu_ns = 0, gpu_longest_ns = 0, gpu_first_ns = 0, gpu_last_ns = 0;
+  double uncalibrated_since_ms = 0;
   std::map<uint64_t, std::pair<uint64_t, uint64_t>> calls_noted;  // op << 32 | selector -> count, microseconds
   std::map<uint32_t, uint64_t> submits_noted;  // -v: a Submit's message type -> count
   std::chrono::steady_clock::time_point calls_since;
@@ -2151,7 +2152,24 @@ class Host {
   // -v: once a second while a client's command buffers complete, how many did and how long
   // the GPU ran for them (as the device says: its clock's start and end of each).
   void note_gpu_time(Client& c, uint64_t start_ns, uint64_t end_ns) {
-    if (!start_ns || end_ns < start_ns) return;
+    if (!start_ns || end_ns < start_ns) {
+      if (!(features_ext_ & RGFX_FEATURE_EXT_UNCALIBRATED_GPU_TIMES)) return;
+      const double now = trace_now_ms();
+      if (!c.uncalibrated_since_ms) c.uncalibrated_since_ms = now;
+      ++c.gpu_buffers;
+      if (now - c.uncalibrated_since_ms < 1000) return;
+      VERBOSE("work: %s: %llu completion records in %.2f host s; GPU clock correlation unavailable; "
+              "posted %llu (%llu KiB): %llu render passes, %llu draws, %llu blit and %llu compute encoders, "
+              "%llu dispatches",
+              c.name.c_str(), (unsigned long long)c.gpu_buffers, (now - c.uncalibrated_since_ms) / 1000,
+              (unsigned long long)c.posted_buffers, (unsigned long long)(c.posted_bytes >> 10),
+              (unsigned long long)c.passes, (unsigned long long)c.draws, (unsigned long long)c.blits,
+              (unsigned long long)c.computes, (unsigned long long)c.dispatches);
+      c.uncalibrated_since_ms = now;
+      c.gpu_buffers = 0;
+      c.posted_buffers = c.posted_bytes = c.passes = c.computes = c.blits = c.draws = c.dispatches = 0;
+      return;
+    }
     if (!c.gpu_first_ns) c.gpu_first_ns = start_ns;
     ++c.gpu_buffers;
     c.gpu_ns += end_ns - start_ns;

@@ -66,7 +66,7 @@ index 7425666788532998c67a50129adf63e250d3d623..c287f94a1d5bbadfa23bb9c7487e2313
              device.cmd_pipeline_barrier2(
                  command,
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index a4b510afd6e73bde83b9c8b1375d338b150075ef..784988530109433f64f2b74df188c825c6b91c6e 100644
+index a4b510afd6e73bde83b9c8b1375d338b150075ef..c401f50660cb64b266ed173fd108323a35aeeb22 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
 @@ -21,16 +21,21 @@
@@ -118,15 +118,16 @@ index a4b510afd6e73bde83b9c8b1375d338b150075ef..784988530109433f64f2b74df188c825
      /// creations go on, writes the blob, and destroys each replaced cache no creation holds. Where
      /// a creation began since creation was quiet, the look is skipped and counted
      /// (`Metrics::pipeline_cache_looks_skipped`), and the reaper looks again once creation is quiet
-@@ -1832,7 +1842,10 @@ impl Caches {
+@@ -1830,9 +1840,9 @@ impl Caches {
+             return None;
+         }
          let written = lock(&self.pipelines).written;
-         let path = self
-             .blob_to_write()
+-        let path = self
+-            .blob_to_write()
 -            .filter(|_| size > written && size >= written.saturating_mul(2))?;
-+            .filter(|_| {
-+                size > written
-+                    && size >= written.saturating_add(written / 4 * WRITE_GROWTH_QUARTERS)
-+            })?;
++        let path = self.blob_to_write().filter(|_| {
++            size > written && size >= written.saturating_add(written / 4 * WRITE_GROWTH_QUARTERS)
++        })?;
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          counters.read_cache_data();
          // SAFETY: the cache is the device's.
@@ -384,10 +385,10 @@ index cc3ef217f452a6231bc22eb9ac84eece2722c4b7..476c6a864b58f9b3e9f6ae85d1bd96b0
      /// Err: what [`Pool::take`] returns; [`Limit::BlockLen`](crate::Limit::BlockLen) past the
 diff --git a/crates/metal2vulkan-runtime/src/driver_guard.rs b/crates/metal2vulkan-runtime/src/driver_guard.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f8ade4557d1f1d95ffbc459c035163298f4abd55
+index 0000000000000000000000000000000000000000..a16148bc24947e20f7b54375596e922f30ff41d7
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/driver_guard.rs
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,176 @@
 +//! A driver's pipeline compile that faults, on Android: the vendor's shader compiler runs in this
 +//! process, and one shader it dereferences a null pointer over would end every consumer's device
 +//! with it. [`guarded`] runs a call into the driver so that a fault on its thread, inside the
@@ -400,8 +401,8 @@ index 0000000000000000000000000000000000000000..f8ade4557d1f1d95ffbc459c03516329
 +mod imp {
 +    use std::cell::UnsafeCell;
 +    use std::mem::MaybeUninit;
-+    use std::sync::Once;
 +    use std::sync::atomic::{AtomicI32, Ordering};
++    use std::sync::Once;
 +
 +    /// A thread inside a guarded call: its id (0 free, negative taken and not yet armed), the
 +    /// signal that ended its call, and where it goes back to.
@@ -473,8 +474,11 @@ index 0000000000000000000000000000000000000000..f8ade4557d1f1d95ffbc459c03516329
 +            {
 +                if before.sa_flags & libc::SA_SIGINFO != 0 {
 +                    // SAFETY: a handler of this signature, as its flags say.
-+                    let handler: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) =
-+                        unsafe { std::mem::transmute(before.sa_sigaction) };
++                    let handler: extern "C" fn(
++                        libc::c_int,
++                        *mut libc::siginfo_t,
++                        *mut libc::c_void,
++                    ) = unsafe { std::mem::transmute(before.sa_sigaction) };
 +                    handler(signal, info, context);
 +                } else {
 +                    // SAFETY: a handler of this signature, as its flags say.
@@ -935,10 +939,10 @@ index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..cc2e03c2d1bd84b81f4189fa952cc326
  mod error;
  mod event;
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 45de8de36205079ee291d19411ce04e9ca03bf13..1520ed1f2a9259a9bb05008b6b0bf6e37fafc256 100644
+index 45de8de36205079ee291d19411ce04e9ca03bf13..a80ce6314d89c8ad9c8257a130067b94c6491e34 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1093,6 +1093,14 @@ impl Pass {
+@@ -1093,6 +1093,18 @@ impl Pass {
                              .ok_or_else(|| gap(RenderPassKind::ClearFormat))?,
                      },
                  },
@@ -946,14 +950,18 @@ index 45de8de36205079ee291d19411ce04e9ca03bf13..1520ed1f2a9259a9bb05008b6b0bf6e3
 +                    if texture.emulation() == FormatEmulation::ExtendedRangeUnorm =>
 +                {
 +                    vk::ClearValue {
-+                        color: clear_color(pf, texture.emulation(), ClearColor::new(0.0, 0.0, 0.0, 0.0))
-+                            .unwrap_or_default(),
++                        color: clear_color(
++                            pf,
++                            texture.emulation(),
++                            ClearColor::new(0.0, 0.0, 0.0, 0.0),
++                        )
++                        .unwrap_or_default(),
 +                    }
 +                }
                  LoadAction::Load | LoadAction::DontCare => vk::ClearValue::default(),
              };
              any_resolve |= resolve.is_some();
-@@ -1344,6 +1352,12 @@ impl Pass {
+@@ -1344,6 +1356,12 @@ impl Pass {
                      t.layout = vk::ImageLayout::GENERAL;
                  }
              }
@@ -966,7 +974,7 @@ index 45de8de36205079ee291d19411ce04e9ca03bf13..1520ed1f2a9259a9bb05008b6b0bf6e3
          }
          Ok(pass)
      }
-@@ -1556,6 +1570,20 @@ fn target(
+@@ -1556,6 +1574,20 @@ fn target(
      resolve: Option<Box<Resolve>>,
  ) -> Result<Target, Error> {
      let (load, store) = ops(load, store)?;
@@ -1248,7 +1256,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..f311078d2acaebac5c93ac2c476c843a
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456130da71e8dff08825e847f6be9ac3fb5e..94ab4c51b943b47ef93df504a46b70457c2714b0 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..6ee3dc48ff37d02f0a7a9409625ad74b889a6b26 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -2528,10 +2528,10 @@ impl RenderCommandEncoder {
@@ -1297,7 +1305,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..94ab4c51b943b47ef93df504a46b7045
              let barrier = [vk::MemoryBarrier2::default()
                  .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                  .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-@@ -3570,6 +3585,76 @@ impl RenderCommandEncoder {
+@@ -3570,6 +3585,77 @@ impl RenderCommandEncoder {
                  Some((buffer, reached, place, vk::IndexType::from_raw(ty.as_raw())))
              }
          };
@@ -1321,11 +1329,13 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..94ab4c51b943b47ef93df504a46b7045
 +            && draws.stencil_bit.is_none();
 +        if separate_fetch_triangles {
 +            match call {
-+                Call::Direct { vertex_start, vertex_count }
-+                    if !draws.reads_draw_bases
-+                        && vertex_count > 3
-+                        && vertex_count.is_multiple_of(3)
-+                        && vertex_start.checked_add(vertex_count).is_some() =>
++                Call::Direct {
++                    vertex_start,
++                    vertex_count,
++                } if !draws.reads_draw_bases
++                    && vertex_count > 3
++                    && vertex_count.is_multiple_of(3)
++                    && vertex_start.checked_add(vertex_count).is_some() =>
 +                {
 +                    self.ordered()?;
 +                    for offset in (0..vertex_count).step_by(3) {
@@ -1344,8 +1354,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..94ab4c51b943b47ef93df504a46b7045
 +                    index_count,
 +                    indices,
 +                    base_vertex,
-+                } if index_count > 3 && index_count.is_multiple_of(3) =>
-+                {
++                } if index_count > 3 && index_count.is_multiple_of(3) => {
 +                    let size = match indices.index_type {
 +                        IndexType::UInt16 => 2,
 +                        IndexType::UInt32 => 4,
@@ -1374,7 +1383,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..94ab4c51b943b47ef93df504a46b7045
          let index_buffer = index.map(|(buffer, ..)| buffer);
          if self.dirty_offsets != [0; TABLES] {
              let updated = self.facts.held
-@@ -4401,6 +4486,11 @@ impl RenderCommandEncoder {
+@@ -4401,6 +4487,11 @@ impl RenderCommandEncoder {
                  .texture(slot)
                  .is_some_and(|t| t.held_as_words())
          });
@@ -1386,7 +1395,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..94ab4c51b943b47ef93df504a46b7045
          let pipeline = compiled.pipeline(topology, self.raster, words, self.own_inputs())?;
          let shapes = indirect.shapes(
              &self.core,
-@@ -4569,6 +4659,9 @@ impl RenderCommandEncoder {
+@@ -4569,6 +4660,9 @@ impl RenderCommandEncoder {
                      kind: DrawKind::FetchedAttachment,
                  }))
              };
@@ -1396,7 +1405,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..94ab4c51b943b47ef93df504a46b7045
              let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref)
              else {
                  return fetched();
-@@ -4576,12 +4669,22 @@ impl RenderCommandEncoder {
+@@ -4576,12 +4670,22 @@ impl RenderCommandEncoder {
              // Without the loop, a colour the pass renders as its own input attachment, which the
              // function reads through that input where its word says so, is read in place: where
              // its image holds the format itself, so the input, an attachment view, reads what the
@@ -1723,7 +1732,7 @@ index 8cf997d804fe139ddd21390b171c8e8a1c0744ee..b0ce4b1ef26db283fc5c0dfd844cbf08
      /// each GPU start and end fall between `host_time` read before its commit and the host time
      /// its completed handler reads, through pairs of timestamp queries its command buffers reuse,
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 278decd83c21a8077e0642ed5371fb2892f118b4..6b2d5f5b33dba9213bedbca648516b1f166aead6 100644
+index 278decd83c21a8077e0642ed5371fb2892f118b4..1ae41aa0cd80d6169235c62e6fb7950fe9a366ca 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
 @@ -16,11 +16,11 @@ mod on_device {
@@ -1794,14 +1803,17 @@ index 278decd83c21a8077e0642ed5371fb2892f118b4..6b2d5f5b33dba9213bedbca648516b1f
              if drew.is_err() {
                  break;
              }
-@@ -264,6 +286,53 @@ mod on_device {
+@@ -264,6 +286,80 @@ mod on_device {
          }
      }
  
 +    #[test]
 +    fn overlapping_fetches_in_one_draw_see_both_writes_in_place() {
-+        let Some(d) = fetching("exf_fetch_count", "exf_fetch_count", PixelFormat::RGBA32Uint)
-+        else {
++        let Some(d) = fetching(
++            "exf_fetch_count",
++            "exf_fetch_count",
++            PixelFormat::RGBA32Uint,
++        ) else {
 +            return;
 +        };
 +        each_device("overlapping fetch", |name, _, device| {
@@ -1823,21 +1835,45 @@ index 278decd83c21a8077e0642ed5371fb2892f118b4..6b2d5f5b33dba9213bedbca648516b1f
 +                blue: 0.0,
 +                alpha: 1.0,
 +            };
-+            let (drew, counted) =
-+                pass_with_triangles((name, &device, &queue), &state, (&color, [0, 0]), clear, 1, (2, None));
++            let (drew, counted) = pass_with_triangles(
++                (name, &device, &queue),
++                &state,
++                (&color, [0, 0]),
++                clear,
++                1,
++                (2, None),
++            );
 +            drew.expect("one draw with two fully overlapping triangles");
-+            assert_eq!(counted.in_place_reads, 2, "{name}: one input read per triangle");
++            assert_eq!(
++                counted.in_place_reads, 2,
++                "{name}: one input read per triangle"
++            );
 +            assert_eq!(counted.copies, 0, "{name}: no shadow copies");
-+            let texel: Vec<u8> = [4u32, 8, 12, 25].into_iter().flat_map(u32::to_le_bytes).collect();
-+            assert_eq!(read(&color, 16), texel.repeat((SIDE * SIDE) as usize), "{name}");
++            let texel: Vec<u8> = [4u32, 8, 12, 25]
++                .into_iter()
++                .flat_map(u32::to_le_bytes)
++                .collect();
++            assert_eq!(
++                read(&color, 16),
++                texel.repeat((SIDE * SIDE) as usize),
++                "{name}"
++            );
 +
 +            let mut buffers = Buffers::new(&device);
 +            let visibility = buffers.of(&device, &[0; 8]);
 +            let (drew, counted) = pass_with_triangles(
-+                (name, &device, &queue), &state, (&color, [0, 0]), clear, 1, (2, Some(&visibility)),
++                (name, &device, &queue),
++                &state,
++                (&color, [0, 0]),
++                clear,
++                1,
++                (2, Some(&visibility)),
 +            );
 +            drew.expect("the first draw of a visibility segment");
-+            assert_eq!(counted.in_place_reads, 1, "{name}: leave the query's first draw intact");
++            assert_eq!(
++                counted.in_place_reads, 1,
++                "{name}: leave the query's first draw intact"
++            );
 +            let contents = visibility.contents().expect("shared visibility result");
 +            // SAFETY: the buffer holds eight bytes and the render commands finished in `run`.
 +            let samples = unsafe { contents.as_ptr().cast::<u64>().read_unaligned() };
@@ -2537,7 +2573,7 @@ index 53a158722bc870a00f5f3822e748da7273d26cdf..b9869d3cb66209b72b538e754ff730e4
      fb.vector_shuffle(fractions, one, &[0, 1, 2, 7])
  }
 diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
-index b0442871f8940bf56406a778f6d67c915886fa72..8471786908121febf6a79b5f3e687f405cbb84f1 100644
+index b0442871f8940bf56406a778f6d67c915886fa72..d6ec5eaae953d6580bddb91a30ffdc9ec005efea 100644
 --- a/crates/metal2vulkan/src/pipeline/color_writes.rs
 +++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
 @@ -293,7 +293,7 @@ pub(crate) fn check(
@@ -2591,28 +2627,36 @@ index b0442871f8940bf56406a778f6d67c915886fa72..8471786908121febf6a79b5f3e687f40
  pub(crate) fn input_attachments(
      colors: &[Option<ColorAttachmentDescriptor>],
      alpha_to_coverage: bool,
-@@ -479,19 +485,29 @@ pub(crate) fn input_attachments(
+@@ -479,19 +485,27 @@ pub(crate) fn input_attachments(
  ) -> BTreeMap<u32, crate::pipeline::sym::SampledType> {
      let words = word_colors(colors, alpha_to_coverage, p);
      let bound = crate::pipeline::IN_PLACE_COLORS as usize;
 -    (colors.iter().enumerate().take(bound))
-+    let mut out: BTreeMap<u32, crate::pipeline::sym::SampledType> = (colors
-+        .iter()
-+        .enumerate()
-+        .take(bound))
-         .filter_map(|(i, c)| {
-             let pf = c.as_ref()?.pixel_format;
-             let held_otherwise = words.contains_key(&(i as u32))
-                 || metal::format::ExtendedRange::of(pf).is_some()
+-        .filter_map(|(i, c)| {
+-            let pf = c.as_ref()?.pixel_format;
+-            let held_otherwise = words.contains_key(&(i as u32))
+-                || metal::format::ExtendedRange::of(pf).is_some()
 -                || metal::format::second_plane(pf).is_some()
-                 || metal::format::ycbcr_format(pf).is_some();
-             match held_otherwise {
-                 true => None,
-                 false => Some((i as u32, metal::format::sampled_type(pf)?)),
-             }
-         })
+-                || metal::format::ycbcr_format(pf).is_some();
+-            match held_otherwise {
+-                true => None,
+-                false => Some((i as u32, metal::format::sampled_type(pf)?)),
+-            }
+-        })
 -        .collect()
-+        .collect();
++    let mut out: BTreeMap<u32, crate::pipeline::sym::SampledType> =
++        (colors.iter().enumerate().take(bound))
++            .filter_map(|(i, c)| {
++                let pf = c.as_ref()?.pixel_format;
++                let held_otherwise = words.contains_key(&(i as u32))
++                    || metal::format::ExtendedRange::of(pf).is_some()
++                    || metal::format::ycbcr_format(pf).is_some();
++                match held_otherwise {
++                    true => None,
++                    false => Some((i as u32, metal::format::sampled_type(pf)?)),
++                }
++            })
++            .collect();
 +    let formats: Vec<Option<metal::PixelFormat>> =
 +        colors.iter().map(|c| c.map(|c| c.pixel_format)).collect();
 +    for (_, place) in metal::format::second_plane_attachments(&formats) {
@@ -2624,16 +2668,15 @@ index b0442871f8940bf56406a778f6d67c915886fa72..8471786908121febf6a79b5f3e687f40
  }
  
  /// The word attachments the fragment stage `fragment` writes through output variables of
-@@ -662,7 +678,11 @@ pub(crate) fn rotated_factors(
+@@ -662,7 +676,10 @@ pub(crate) fn rotated_factors(
                  if !extended_unorm_blended(c) {
                      return None;
                  }
 -                let blend = crate::pipeline::extended_blend::extended_blend(c, p).ok()??;
 +                let first_alpha =
 +                    crate::pipeline::extended_blend::bgr10_uses_first_alpha(i as u32, colors, p);
-+                let blend =
-+                    crate::pipeline::extended_blend::extended_blend_for(c, first_alpha, p)
-+                        .ok()??;
++                let blend = crate::pipeline::extended_blend::extended_blend_for(c, first_alpha, p)
++                    .ok()??;
                  return blend.lanes.map(|lanes| (i as u32, lanes));
              }
              if !metal::format::rotated_channels(c.pixel_format) {
@@ -2823,7 +2866,7 @@ index 422325999c73cb9b265c82d70b9346b59225380d..5ed222d84130833d6a40b745d81bd2ab
      };
      if state.reads_second_output() && !p.fields().fragment.dual_src_blend {
 diff --git a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
-index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6becb3d7c49b 100644
+index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..77d496380f2587da33719fdad6826d5a672781ab 100644
 --- a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
 @@ -122,7 +122,7 @@ fn every_factor_pair_and_operation_is_classified_at_the_corners() {
@@ -2835,7 +2878,7 @@ index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6bec
                          assert!(refused, "{what}: uncovered");
                          counted[0] += 1;
                          continue;
-@@ -343,3 +343,78 @@ fn two_plane_blends_split_between_the_planes() {
+@@ -343,3 +343,86 @@ fn two_plane_blends_split_between_the_planes() {
      let e = plane_blend(&two_plane(F::One, F::Source1Alpha, O::Add), &p).expect_err("second");
      assert!(two_plane_refusal(&e), "{e}");
  }
@@ -2877,7 +2920,11 @@ index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6bec
 +    assert!(bgr10_uses_first_alpha(0, &three, &p));
 +
 +    for (name, dst_f, want_dst) in [
-+        ("source-over", F::OneMinusSourceAlpha, V::ONE_MINUS_SRC_ALPHA),
++        (
++            "source-over",
++            F::OneMinusSourceAlpha,
++            V::ONE_MINUS_SRC_ALPHA,
++        ),
 +        ("dst-in", F::SourceAlpha, V::SRC_ALPHA),
 +    ] {
 +        let mut c = bgr;
@@ -2893,7 +2940,13 @@ index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6bec
 +                b.state.dst_alpha,
 +                b.state.alpha_op,
 +            ),
-+            (V::ONE, want_dst, V::ONE, V::ONE_MINUS_SRC_ALPHA, vk::BlendOp::ADD),
++            (
++                V::ONE,
++                want_dst,
++                V::ONE,
++                V::ONE_MINUS_SRC_ALPHA,
++                vk::BlendOp::ADD
++            ),
 +            "{name}"
 +        );
 +        assert!(!b.state.reads_second_output(), "{name}");
@@ -2901,11 +2954,9 @@ index 451c00c5c27651fa85a4c6020b3c8a63e1a61c95..dd50a18249c8ec41abb1d11b6baf6bec
 +    }
 +
 +    // Without dual_src_blend, even a single BGR10_XR attachment uses first_alpha and succeeds.
-+    let floor = crate::pipeline::testing::profile_without(
-+        "runtime-floor",
-+        &[VkFeature::DualSrcBlend],
-+    )
-+    .expect("profile");
++    let floor =
++        crate::pipeline::testing::profile_without("runtime-floor", &[VkFeature::DualSrcBlend])
++            .expect("profile");
 +    assert!(!floor.fields().fragment.dual_src_blend);
 +    assert!(bgr10_uses_first_alpha(0, &single, &floor));
 +    let b = extended_blend_for(&bgr, true, &floor)

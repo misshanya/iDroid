@@ -63,6 +63,7 @@ for _ in range(args.cycles):
     else:
         commands += ["swipe", ".5", ".8", ".5", ".3", "1",
                      "swipe", ".5", ".3", ".5", ".8", "1"]
+(args.output / "screen-before.png").write_bytes(adb("exec-out", "screencap", "-p"))
 cpu_before = cpu_times()
 adb("shell", "dumpsys", "SurfaceFlinger", "--timestats", "-enable", "-clear")
 size = int(app(f"stat -c %s {log}\n"))
