@@ -1,6 +1,9 @@
 # Build the small Metal test executables for rootless native-library iterations.
 name: GPU guest tests
 on:
+  push:
+    branches: [exp/adreno-710-rendering]
+    paths: ['.github/workflows/gpu-guest-tests.yml', 'tests/guest/**', 'scripts/build-guest.sh']
   workflow_dispatch:
 permissions:
   contents: read
