@@ -55,8 +55,16 @@ The Android ARM64 GPU host and library built on Fedora with NDK
 metal2vulkan tests passed on the same Adreno 710 for command completion and
 elapsed timestamps, render-attachment clears and loads, and three shader-backed
 triangle draws with exact pixel readback. These ran as standalone binaries in
-an ADB temporary directory. The full APK, its iOS guest bundle, and panel
-presentation still need to be tested together.
+an ADB temporary directory. A subsequent GitHub-hosted APK build was verified
+on the same phone by booting its kernel, GPU binaries and Metal bundle with a
+private copy of the prepared iOS system. The iOS Home Screen appeared in the
+Android panel. Its compositor completed Vulkan draw commands, and the panel
+received new frames in response to a swipe.
+[Hosted APK build](https://github.com/misshanya/iDroid/actions/runs/48525267333)
+
+Android rejected an in-place update from the official APK to the fork's
+independently signed artifact. The isolated test used the installed Android
+panel, and the original installation was kept.
 
 On Fedora, the calibrated and uncalibrated command timing tests also passed
 with lavapipe. The existing `one_path` test flags the fork's Qualcomm fill
@@ -68,7 +76,7 @@ patch as well.
 Push the changes to a branch on a fork with Actions enabled. Run the existing
 **APK** workflow for the branch. Its build job requires a runner with the
 `xcode-27` label, Xcode 27.2 at the workflow's `DEVELOPER_DIR`, Android API 36,
-and NDK 29.0.14206865. A fork needs access to a runner with that label and
+and NDK 29.0.14206865. GitHub's hosted `xcode-27` runner provides this
 toolchain. The workflow applies the pinned patches, builds the Android native
 library and host plus the arm64e guest bundle, verifies they are in the APK,
 and uploads the branch artifact and its SHA-256 file. A branch build does not
